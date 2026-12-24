@@ -8,6 +8,8 @@ on:
 jobs:
   build-dev-and-publish:
     name: 'Build and Publish Assets for Development'
+    # Publishes to Frappe's own S3 bucket, so skip it on forks
+    if: github.repository_owner == 'frappe'
     runs-on: ubuntu-latest
 
     steps:
