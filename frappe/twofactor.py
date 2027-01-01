@@ -10,6 +10,7 @@ import frappe
 import frappe.defaults
 from frappe import _
 from frappe.permissions import ALL_USER_ROLE
+from frappe.sessions import clear_sessions
 from frappe.utils import cint, get_datetime, get_url, time_diff_in_seconds
 from frappe.utils.background_jobs import enqueue
 from frappe.utils.password import decrypt, encrypt
@@ -18,7 +19,17 @@ PARENT_FOR_DEFAULTS = "__2fa"
 
 
 def get_default(key):
-	return frappe.db.get_default(key, parent=PARENT_FOR_DEFAULTS)
+	value = frappe.db.get_default(key, parent=PARENT_FOR_DEFAULTS)
+	if value is not None or not key.endswith("_otplogin"):
+		return value
+
+	# Another request may have cached the secret before setup finished.
+	value = frappe.db.get_value(
+		"DefaultValue", {"parent": PARENT_FOR_DEFAULTS, "defkey": key}, "defvalue", order_by="creation asc"
+	)
+	if value is not None:
+		frappe.defaults.clear_defaults_cache(PARENT_FOR_DEFAULTS)
+	return value
 
 
 def set_default(key, value):
@@ -50,14 +61,10 @@ def two_factor_is_enabled(user=None):
 		)
 		if bypass_two_factor_auth and user:
 			user_doc = frappe.get_doc("User", user)
-			restrict_ip_list = (
-				user_doc.get_restricted_ip_list()
-			)  # can be None or one or more than one ip address
-			if restrict_ip_list and frappe.local.request_ip:
-				for ip in restrict_ip_list:
-					if frappe.local.request_ip.startswith(ip):
-						enabled = False
-						break
+			if user_doc.get_restricted_ip_list() and user_doc.is_ip_in_restricted_networks(
+				frappe.local.request_ip
+			):
+				enabled = False
 
 	if not user or not enabled:
 		return enabled
@@ -74,8 +81,8 @@ def get_cached_user_pass():
 	user = pwd = None
 	tmp_id = frappe.form_dict.get("tmp_id")
 	if tmp_id:
-		user = frappe.safe_decode(frappe.cache.get(tmp_id + "_usr"))
-		pwd = frappe.safe_decode(frappe.cache.get(tmp_id + "_pwd"))
+		user = frappe.cache.get_value(tmp_id + "_usr", expires=True)
+		pwd = frappe.cache.get_value(tmp_id + "_pwd", expires=True)
 	return (user, pwd)
 
 
@@ -101,20 +108,15 @@ def cache_2fa_data(user, token, otp_secret, tmp_id):
 	# set increased expiry time for SMS and Email
 	if verification_method in ["SMS", "Email"]:
 		expiry_time = frappe.flags.token_expiry or 300
-		frappe.cache.set(tmp_id + "_token", token)
-		frappe.cache.expire(tmp_id + "_token", expiry_time)
+		frappe.cache.set_value(tmp_id + "_token", token, expires_in_sec=expiry_time)
 	else:
 		expiry_time = frappe.flags.otp_expiry or 180
 	for k, v in {"_usr": user, "_pwd": pwd, "_otp_secret": otp_secret}.items():
-		frappe.cache.set(f"{tmp_id}{k}", v)
-		frappe.cache.expire(f"{tmp_id}{k}", expiry_time)
+		frappe.cache.set_value(f"{tmp_id}{k}", v, expires_in_sec=expiry_time)
 
 
 def two_factor_is_enabled_for_(user):
 	"""Check if 2factor is enabled for user."""
-	if user == "Administrator":
-		return False
-
 	if isinstance(user, str):
 		user = frappe.get_doc("User", user)
 	roles = [d.role for d in user.roles or []] + [ALL_USER_ROLE]
@@ -132,13 +134,29 @@ def two_factor_is_enabled_for_(user):
 
 
 def get_otpsecret_for_(user):
-	"""Set OTP Secret for user even if not set."""
-	if otp_secret := get_default(user + "_otpsecret"):
+	"""Return the user's existing secret or create it once on first login."""
+	key = user + "_otpsecret"
+	if otp_secret := get_default(key):
+		return decrypt(otp_secret, key=f"{user}.otpsecret")
+
+	frappe.db.commit()  # Discard the snapshot from before a concurrent setup.  # nosemgrep
+	# Lock the user first, since there may be no default to lock yet.
+	frappe.db.get_value("User", user, for_update=True)
+	otp_secret = frappe.db.get_value(
+		"DefaultValue",
+		{"parent": PARENT_FOR_DEFAULTS, "defkey": key},
+		"defvalue",
+		order_by="creation asc",
+		for_update=True,
+	)
+	if otp_secret:
+		frappe.db.commit()  # Release the user lock before sending the code.  # nosemgrep
+		frappe.defaults.clear_defaults_cache(PARENT_FOR_DEFAULTS)
 		return decrypt(otp_secret, key=f"{user}.otpsecret")
 
 	otp_secret = b32encode(os.urandom(10)).decode("utf-8")
-	set_default(user + "_otpsecret", encrypt(otp_secret))
-	frappe.db.commit()
+	set_default(key, encrypt(otp_secret))
+	frappe.db.commit()  # Save the secret and release the lock before sending the code.  # nosemgrep
 
 	return otp_secret
 
@@ -159,17 +177,21 @@ def confirm_otp_token(login_manager, otp=None, tmp_id=None):
 		return True
 	if not tmp_id:
 		tmp_id = frappe.form_dict.get("tmp_id")
-	hotp_token = frappe.cache.get(tmp_id + "_token")
-	otp_secret = frappe.cache.get(tmp_id + "_otp_secret")
-	if not otp_secret:
+	hotp_token = frappe.cache.get_value(tmp_id + "_token", expires=True)
+	otp_secret = frappe.cache.get_value(tmp_id + "_otp_secret", expires=True)
+	pending_user = frappe.cache.get_value(tmp_id + "_usr", expires=True)
+	if not otp_secret or not pending_user:
 		raise ExpiredLoginException(_("Login session expired, refresh page to retry"))
 
 	tracker = get_login_attempt_tracker(login_manager.user)
+	if pending_user != login_manager.user:
+		tracker.add_failure_attempt()
+		login_manager.fail(_("Incorrect Verification code"), login_manager.user)
 
 	hotp = pyotp.HOTP(otp_secret)
-	if hotp_token:
+	if hotp_token is not None:
 		if hotp.verify(otp, int(hotp_token)):
-			frappe.cache.delete(tmp_id + "_token")
+			frappe.cache.delete_value(tmp_id + "_token")
 			tracker.add_success_attempt()
 			return True
 		else:
@@ -261,7 +283,7 @@ def get_email_subject_for_2fa(kwargs_dict):
 	subject_template = _("Login Verification Code from {}").format(
 		frappe.db.get_single_value("System Settings", "otp_issuer_name")
 	)
-	return frappe.render_template(subject_template, kwargs_dict)
+	return frappe.render_template(subject_template, kwargs_dict, restrict_globals=True)
 
 
 def get_email_body_for_2fa(kwargs_dict):
@@ -271,7 +293,7 @@ def get_email_body_for_2fa(kwargs_dict):
 		<br><br>
 		<b style="font-size: 18px;">{{ otp }}</b>
 	"""
-	return frappe.render_template(body_template, kwargs_dict)
+	return frappe.render_template(body_template, kwargs_dict, restrict_globals=True)
 
 
 def get_email_subject_for_qr_code(kwargs_dict):
@@ -279,7 +301,7 @@ def get_email_subject_for_qr_code(kwargs_dict):
 	subject_template = _("One Time Password (OTP) Registration Code from {}").format(
 		frappe.db.get_single_value("System Settings", "otp_issuer_name")
 	)
-	return frappe.render_template(subject_template, kwargs_dict)
+	return frappe.render_template(subject_template, kwargs_dict, restrict_globals=True)
 
 
 def get_email_body_for_qr_code(kwargs_dict):
@@ -287,7 +309,7 @@ def get_email_body_for_qr_code(kwargs_dict):
 	body_template = _(
 		"Please click on the following link and follow the instructions on the page. {0}"
 	).format("<br><br> <a href='{{qrcode_link}}'>{{qrcode_link}}</a>")
-	return frappe.render_template(body_template, kwargs_dict)
+	return frappe.render_template(body_template, kwargs_dict, restrict_globals=True)
 
 
 def get_link_for_qrcode(user, totp_uri):
@@ -298,7 +320,7 @@ def get_link_for_qrcode(user, totp_uri):
 	lifespan = int(frappe.db.get_single_value("System Settings", "lifespan_qrcode_image")) or 240
 	frappe.cache.set_value(key_uri, totp_uri, expires_in_sec=lifespan)
 	frappe.cache.set_value(key_user, user, expires_in_sec=lifespan)
-	return get_url(f"/qrcode?k={key}")
+	return get_url(f"/qrcode?k={key}", allow_header_override=False)
 
 
 def send_token_via_sms(otpsecret, token=None, phone_no=None):
@@ -343,7 +365,7 @@ def get_rendered_otp_message(otp: str) -> str:
 	custom_template = frappe.get_system_settings("otp_sms_template")
 	template = custom_template or default_template
 
-	return frappe.render_template(template, {"otp": otp})
+	return frappe.render_template(template, {"otp": otp}, restrict_globals=True)
 
 
 def send_token_via_email(user, token, otp_secret, otp_issuer, subject=None, message=None):
@@ -448,6 +470,9 @@ def reset_otp_secret(user: str):
 
 	clear_default(user + "_otplogin")
 	clear_default(user + "_otpsecret")
+
+	if settings.logout_on_password_reset:
+		clear_sessions(user=user, keep_current=(frappe.session.user == user), force=True)
 
 	email_args = {
 		"recipients": user_email,

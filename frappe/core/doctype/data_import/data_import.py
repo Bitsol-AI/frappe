@@ -2,6 +2,7 @@
 # License: MIT. See LICENSE
 
 import os
+from typing import Any
 
 from rq.timeouts import JobTimeoutException
 
@@ -9,6 +10,7 @@ import frappe
 from frappe import _
 from frappe.core.doctype.data_import.exporter import Exporter
 from frappe.core.doctype.data_import.importer import Importer
+from frappe.core.doctype.file.utils import find_file_by_url
 from frappe.model import CORE_DOCTYPES
 from frappe.model.document import Document
 from frappe.modules.import_file import import_file_by_path
@@ -91,7 +93,7 @@ class DataImport(Document):
 			self.payload_count = len(payloads)
 
 	@frappe.whitelist()
-	def get_preview_from_template(self, import_file=None, google_sheets_url=None):
+	def get_preview_from_template(self, import_file: str | None = None, google_sheets_url: str | None = None):
 		if import_file:
 			self.import_file = import_file
 
@@ -134,6 +136,12 @@ class DataImport(Document):
 		return self.get_importer().export_import_log()
 
 	def get_importer(self):
+		# the importer reads google_sheets_url first, and also looks it up as a File url
+		if self.google_sheets_url:
+			validate_google_sheets_url(self.google_sheets_url)
+		elif self.import_file and not find_file_by_url(self.import_file):
+			frappe.throw(_("You are not permitted to access this file."), frappe.PermissionError)
+
 		return Importer(self.reference_doctype, data_import=self)
 
 	def on_trash(self):
@@ -176,7 +184,13 @@ def start_import(data_import):
 
 
 @frappe.whitelist()
-def download_template(doctype, export_fields=None, export_records=None, export_filters=None, file_type="CSV"):
+def download_template(
+	doctype: str,
+	export_fields: str | dict[str, list[str]] | None = None,
+	export_records: str | None = None,
+	export_filters: str | dict[str, Any] | list[list[Any]] | None = None,
+	file_type: str = "CSV",
+):
 	"""
 	Download template from Exporter
 	        :param doctype: Document Type
@@ -240,6 +254,15 @@ def get_import_status(data_import_name: str):
 	import_status["total_records"] = total_payload_count
 
 	return import_status
+
+
+@frappe.whitelist(methods=["GET"])
+@frappe.read_only()
+def get_import_log_count(data_import: str):
+	doc = frappe.get_doc("Data Import", data_import)
+	doc.check_permission("read")
+
+	return frappe.db.count("Data Import Log", {"data_import": data_import})
 
 
 @frappe.whitelist()

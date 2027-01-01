@@ -285,7 +285,7 @@
   },
   {
    "default": "1",
-   "depends_on": "eval:doc.naming_rule !== \"Autoincrement\"",
+   "depends_on": "eval:doc.naming_rule !== \"Autoincrement\" && !doc.issingle",
    "fieldname": "allow_rename",
    "fieldtype": "Check",
    "label": "Allow Rename",
@@ -616,7 +616,7 @@
   {
    "default": "0",
    "depends_on": "eval: doc.is_submittable",
-   "description": "Enabling this will submit documents in background",
+   "description": "Submits and cancels documents in a background job, and notifies the user when the job is done",
    "fieldname": "queue_in_background",
    "fieldtype": "Check",
    "label": "Queue in Background (BETA)"
@@ -793,7 +793,7 @@
    "link_fieldname": "reference_doctype"
   }
  ],
- "modified": "2025-09-23 06:48:13.555017",
+ "modified": "2026-12-23 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Core",
  "name": "DocType",

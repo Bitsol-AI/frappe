@@ -61,9 +61,10 @@ class TestWebTemplate(FrappeTestCase):
 		html = frappe.safe_decode(response.get_data())
 
 		soup = BeautifulSoup(html, "html.parser")
-		stylesheet = soup.select_one('link[rel="stylesheet"]')
+		# base.html loads Font Awesome first, so the theme is not the first stylesheet
+		stylesheets = [link.attrs["href"] for link in soup.select('link[rel="stylesheet"]')]
 
-		self.assertEqual(stylesheet.attrs["href"], theme.theme_url)
+		self.assertIn(theme.theme_url, stylesheets)
 
 		frappe.get_doc("Website Theme", "Standard").set_as_default()
 

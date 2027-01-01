@@ -243,7 +243,7 @@ def get_filters_for(doctype):
 
 @frappe.whitelist()
 @frappe.read_only()
-def get_open_count(doctype: str, name: str, items=None):
+def get_open_count(doctype: str, name: str | int, items: str | list[str] | None = None):
 	"""Get count for internal and external links for given transactions
 
 	:param doctype: Reference DocType
@@ -254,10 +254,9 @@ def get_open_count(doctype: str, name: str, items=None):
 		return {"count": []}
 
 	# None of the count queries should take more than 1s individually
-	frappe.db.set_execution_timeout(1)
-
 	try:
-		return _get_linked_document_counts(doctype, name, items)
+		with frappe.db.execution_timeout(1):
+			return _get_linked_document_counts(doctype, name, items)
 	except Exception as e:
 		if frappe.db.is_statement_timeout(e):
 			return {"count": []}
@@ -285,6 +284,9 @@ def _get_linked_document_counts(doctype: str, name: str, items=None):
 	}
 
 	for d in items:
+		if not frappe.has_permission(d, "read"):
+			continue
+
 		internal_link_for_doctype = links.get("internal_links", {}).get(d) or links.get(
 			"internal_and_external_links", {}
 		).get(d)
@@ -387,7 +389,12 @@ def get_dynamic_link_filters(doctype, links, fieldname):
 	return {doctype_fieldname: doctype_value}
 
 
-def notify_mentions(ref_doctype, ref_name, content):
+def notify_mentions(ref_doctype, ref_name, content, source_doctype=None, source_name=None):
+	"""Notify users mentioned in `content`.
+	`source_doctype` / `source_name` identify the record the mention was
+	written in (e.g. a Comment) when that is not the reference document
+	itself.
+	"""
 	if ref_doctype and ref_name and content:
 		mentions = extract_mentions(content)
 
@@ -414,6 +421,8 @@ def notify_mentions(ref_doctype, ref_name, content):
 			"type": "Mention",
 			"document_type": ref_doctype,
 			"document_name": ref_name,
+			"source_doctype": source_doctype,
+			"source_name": source_name,
 			"subject": notification_message,
 			"from_user": frappe.session.user,
 			"email_content": content,

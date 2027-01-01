@@ -243,8 +243,8 @@ frappe.PermissionEngine = class PermissionEngine {
 			this.set_show_users(role_cell, d.role);
 
 			// if (d.permlevel === 0) {
-				// this.setup_user_permissions(d, role_cell);
-				this.setup_if_owner(d, role_cell);
+			// this.setup_user_permissions(d, role_cell);
+			this.setup_if_owner(d, role_cell);
 			// }
 
 			let cell = this.add_cell(row, d, "permlevel");
@@ -524,11 +524,7 @@ frappe.PermissionEngine = class PermissionEngine {
 					d.get_input("role").prop("disabled", true);
 				}
 				d.set_value("permlevel", "0");
-				d.set_primary_action(__("Add"), () => {
-					let args = d.get_values();
-					if (!args) {
-						return;
-					}
+				d.set_primary_action(__("Add"), (args) => {
 					frappe.call({
 						module: "frappe.core",
 						page: "permission_manager",

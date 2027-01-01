@@ -3,21 +3,26 @@
 
 import frappe
 from frappe import _
+from frappe.handler import is_valid_http_method
 
 
 @frappe.whitelist()
-def get_all_nodes(doctype, label, parent, tree_method, **filters):
+def get_all_nodes(doctype: str, label: str, parent: str, tree_method: str | None, **filters):
 	"""Recursively gets all data from tree nodes"""
 
 	filters.pop("cmd", None)
 	filters.pop("data", None)
 
-	tree_method = frappe.get_attr(tree_method)
+	try:
+		tree_method = frappe.override_whitelisted_method(tree_method)
+		callable_tree_method = frappe.get_attr(tree_method)
+	except Exception as e:
+		frappe.throw(_("Failed to get method for command {0} with {1}").format(tree_method, str(e)))
 
-	if tree_method not in frappe.whitelisted:
-		frappe.throw(_("Not Permitted"), frappe.PermissionError)
+	frappe.is_whitelisted(callable_tree_method)
+	is_valid_http_method(callable_tree_method)
 
-	data = tree_method(doctype, parent, **filters)
+	data = callable_tree_method(doctype, parent, **filters)
 	out = [dict(parent=label, data=data)]
 
 	filters.pop("is_root", None)
@@ -25,7 +30,7 @@ def get_all_nodes(doctype, label, parent, tree_method, **filters):
 
 	while to_check:
 		parent = to_check.pop()
-		data = tree_method(doctype, parent, is_root=False, **filters)
+		data = callable_tree_method(doctype, parent, is_root=False, **filters)
 		out.append(dict(parent=parent, data=data))
 		for d in data:
 			if d.get("expandable"):
@@ -35,7 +40,7 @@ def get_all_nodes(doctype, label, parent, tree_method, **filters):
 
 
 @frappe.whitelist()
-def get_children(doctype, parent="", **filters):
+def get_children(doctype: str, parent: str = "", **filters):
 	return _get_children(doctype, parent)
 
 
