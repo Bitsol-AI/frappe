@@ -953,7 +953,7 @@ class Document(_DocumentBase):
 	def get_permlevel_access(self, permission_type="write"):
 		allowed_permlevels = []
 		roles = frappe.get_roles()
-    	# removes permlevel 1 access of direct reports
+		# removes permlevel 1 access of direct reports
 		for perm in self.get_permissions():
 			if perm.role in roles and perm.get(permission_type) and perm.permlevel not in allowed_permlevels:
 				if (

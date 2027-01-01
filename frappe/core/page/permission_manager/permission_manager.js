@@ -243,8 +243,8 @@ frappe.PermissionEngine = class PermissionEngine {
 			this.set_show_users(role_cell, d.role);
 
 			// if (d.permlevel === 0) {
-				// this.setup_user_permissions(d, role_cell);
-				this.setup_if_owner(d, role_cell);
+			// this.setup_user_permissions(d, role_cell);
+			this.setup_if_owner(d, role_cell);
 			// }
 
 			let cell = this.add_cell(row, d, "permlevel");

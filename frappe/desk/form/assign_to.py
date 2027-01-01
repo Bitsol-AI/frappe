@@ -118,9 +118,9 @@ def _add(args=None, *, ignore_permissions=False, validate_assignees=False):
 				system_user = frappe.db.get_value("Employee", employee_id, "user_id")
 				if not system_user:
 					frappe.msgprint(
-						_("Employee {0} does not have an associated system user. Skipping assignment.").format(
-							employee_id
-						)
+						_(
+							"Employee {0} does not have an associated system user. Skipping assignment."
+						).format(employee_id)
 					)
 					continue
 
@@ -134,9 +134,9 @@ def _add(args=None, *, ignore_permissions=False, validate_assignees=False):
 					except frappe.LinkValidationError:
 						frappe.clear_last_message()
 						frappe.msgprint(
-							_("You are not permitted to assign {0} (Employee {1}). Skipping assignment.").format(
-								assign_to, employee_id
-							)
+							_(
+								"You are not permitted to assign {0} (Employee {1}). Skipping assignment."
+							).format(assign_to, employee_id)
 						)
 						continue
 
