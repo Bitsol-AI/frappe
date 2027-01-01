@@ -14,10 +14,12 @@ from frappe.contacts.doctype.contact.contact import (
 )
 from frappe.core.doctype.communication.email import make
 from frappe.desk.form.assign_to import add as assign_to
+from frappe.email import get_system_managers
 from frappe.model.document import Document
 from frappe.utils import (
 	add_days,
 	date_diff,
+	get_email_addresses,
 	getdate,
 	month_diff,
 	split_emails,
@@ -25,7 +27,6 @@ from frappe.utils import (
 )
 from frappe.utils.background_jobs import get_jobs
 from frappe.utils.jinja import validate_template
-from frappe.utils.user import get_system_managers
 
 month_map = {"Monthly": 1, "Quarterly": 3, "Half-yearly": 6, "Yearly": 12}
 day_map = {"Daily": 1, "Weekly": 7, "Fortnightly": 14}
@@ -425,6 +426,8 @@ class AutoRepeat(Document):
 
 		print_format = self.print_format or frappe.get_meta(new_doc.doctype).default_print_format
 		error_string = None
+		session_user = frappe.session.user
+		frappe.set_user(self.owner)  # nosemgrep: frappe-setuser
 
 		try:
 			attachments = [
@@ -452,6 +455,8 @@ class AutoRepeat(Document):
 				"{0}: Failed to attach new recurring document. To enable attaching document in the auto repeat notification email, enable {1} in Print Settings"
 			).format(frappe.bold(_("Note")), frappe.bold(_("Allow Print for Draft")))
 			attachments = None
+		finally:
+			frappe.set_user(session_user)  # nosemgrep: frappe-setuser
 
 		if error_string:
 			message = error_string
@@ -489,8 +494,9 @@ class AutoRepeat(Document):
 		frappe.db.set_value("Auto Repeat", self.name, "disabled", 1)
 
 	def notify_error_to_user(self, error_log):
-		recipients = list(get_system_managers(only_name=True))
-		recipients.append(self.owner)
+		recipients = set(get_system_managers())
+		if self.owner != "Administrator":
+			recipients.update(get_email_addresses([self.owner]))
 		subject = _("Auto Repeat Document Creation Failed")
 
 		form_link = frappe.utils.get_link_to_form(self.reference_doctype, self.reference_document)

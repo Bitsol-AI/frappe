@@ -79,7 +79,13 @@ frappe.ui.form.Form = class FrappeForm {
 		this.events = {};
 		this.fetch_dict = {};
 		this.parent = parent;
-		this.doctype_layout = frappe.get_meta(doctype_layout_name);
+		// get_meta only finds DocTypes, and a layout isn't one
+		this.doctype_layout = (() => {
+			if (!doctype_layout_name) return null;
+			const layout = frappe.get_doc("DocType Layout", doctype_layout_name);
+			if (layout && layout.document_type === doctype) return layout;
+			return null;
+		})();
 		this.undo_manager = new UndoManager({ frm: this });
 		this.setup_meta(doctype);
 		this.debounced_reload_doc = frappe.utils.debounce(this.reload_doc.bind(this), 1000);
@@ -587,6 +593,11 @@ frappe.ui.form.Form = class FrappeForm {
 		this.layout?.sections.forEach((section) => (section.expanded_by_user = false));
 		frappe.ui.form.close_grid_form();
 		this.viewers && this.viewers.parent.empty();
+		if (this.comment_box && this.docname !== docname) {
+			this.comment_drafts ??= {};
+			this.comment_drafts[this.docname] = this.comment_box.get_value();
+			this.comment_box.set_value(this.comment_drafts[docname] || "");
+		}
 		this.docname = docname;
 		this.setup_docinfo_change_listener();
 	}
@@ -681,6 +692,7 @@ frappe.ui.form.Form = class FrappeForm {
 				},
 				() => this.cscript.is_onload && this.is_new() && this.focus_on_first_input(),
 				() => this.run_after_load_hook(),
+				() => this.show_upload_first_review(),
 				() => this.dashboard.after_refresh(),
 				() => (this.cscript.is_onload = false),
 				() => this.configure_breadcrumb_width(),
@@ -740,6 +752,44 @@ frappe.ui.form.Form = class FrappeForm {
 
 			route_callback(this);
 		}
+	}
+
+	show_upload_first_review() {
+		// The entry being reviewed rides in the route until the document's first save.
+		if (!this.meta.enable_upload_first_workflow || this.doc.docstatus !== 0) return;
+
+		// same as the layout param: route_options on a fresh route, the URL after that
+		const from_route_options = frappe.route_options?.attachment_queue;
+		const entry_name =
+			from_route_options ||
+			new URLSearchParams(window.location.search).get("attachment_queue");
+		if (from_route_options) delete frappe.route_options.attachment_queue;
+
+		if (!entry_name) return;
+		// already reviewing this document, including a pane the reader closed
+		if (this.upload_first_review?.docname === this.docname) return;
+		if (this._upload_first_review_docname === this.docname) return;
+		// One Form is shared by every document of its DocType, so this.docname moves on
+		// as the user does: the entry below belongs to the document asked about here.
+		const docname = (this._upload_first_review_docname = this.docname);
+
+		return frappe.db
+			.get_list("Attachment Queue", {
+				fields: ["name", "document_type", "source_file"],
+				filters: { name: entry_name, created_document: ["is", "not set"] },
+				limit: 1,
+			})
+			.then(([entry]) => {
+				if (!entry) return;
+
+				// the review ships as its own on-demand bundle
+				frappe.require("upload_first_review.bundle.js", () => {
+					// the form may have moved to another document while this loaded
+					if (this.docname !== docname) return;
+
+					frappe.ui.form.upload_first_review.open(this, entry);
+				});
+			});
 	}
 
 	refresh_fields() {
@@ -860,6 +910,10 @@ frappe.ui.form.Form = class FrappeForm {
 				}
 
 				me.script_manager.trigger("after_save");
+
+				if (me.upload_first_review) {
+					frappe.ui.form.upload_first_review.file(me);
+				}
 
 				if (frappe.route_hooks.after_save) {
 					let route_callback = frappe.route_hooks.after_save;
@@ -1250,8 +1304,13 @@ frappe.ui.form.Form = class FrappeForm {
 	}
 
 	_delete() {
-		frappe.model.delete_doc(this.doctype, this.docname, function () {
-			window.history.back();
+		frappe.model.delete_doc(this.doctype, this.docname, () => this._after_delete());
+	}
+
+	_after_delete() {
+		const url = window.location.href;
+		this.script_manager.trigger("after_delete").then(() => {
+			if (window.location.href === url) window.history.back();
 		});
 	}
 
@@ -1296,7 +1355,7 @@ frappe.ui.form.Form = class FrappeForm {
 				// the server deleted the root along with its links
 				frappe.utils.play_sound("delete");
 				frappe.model.delete_from_locals(me.doctype, me.docname);
-				window.history.back();
+				me._after_delete();
 			},
 		});
 	}
@@ -1436,7 +1495,11 @@ frappe.ui.form.Form = class FrappeForm {
 		// trigger link fields which have default values set
 		if (this.is_new() && this.doc.__run_link_triggers) {
 			$.each(this.fields_dict, function (fieldname, field) {
-				if (field.df.fieldtype == "Link" && this.doc[fieldname]) {
+				if (
+					["Link", "Dynamic Link"].includes(field.df.fieldtype) &&
+					this.doc[fieldname] &&
+					field.get_options()
+				) {
 					// triggers add fetch, sets value in model and runs triggers
 					field.set_value(this.doc[fieldname], true);
 				}
@@ -1559,6 +1622,11 @@ frappe.ui.form.Form = class FrappeForm {
 			return;
 		}
 
+		const [view, doctype, docname] = frappe.get_route();
+		if (view !== "Form" || doctype !== this.doctype || docname !== old) {
+			return;
+		}
+
 		frappe.re_route[frappe.router.get_sub_path()] = `${encodeURIComponent(
 			frappe.router.slug(this.doctype)
 		)}/${encodeURIComponent(name)}`;
@@ -1644,7 +1712,7 @@ frappe.ui.form.Form = class FrappeForm {
 			frm: this,
 			subject: __(this.meta.name) + ": " + this.docname,
 			recipients: this.doc.email || this.doc.email_id || this.doc.contact_email,
-			attach_document_print: true,
+			attach_document_print: opts?.attach_document_print ?? true,
 			message: message,
 		});
 	}
@@ -1749,11 +1817,11 @@ frappe.ui.form.Form = class FrappeForm {
 		this.footnote_area = frappe.utils.set_footnote(this.footnote_area, this.body, txt);
 	}
 
-	add_custom_button(label, fn, group) {
+	add_custom_button(label, fn, group, type = "default") {
 		// temp! old parameter used to be icon
 		if (group && group.indexOf("fa fa-") !== -1) group = null;
 
-		let btn = this.page.add_inner_button(label, fn, group);
+		let btn = this.page.add_inner_button(label, fn, group, type);
 		if (btn) {
 			this.custom_buttons[label] = btn;
 		}
@@ -1773,25 +1841,7 @@ frappe.ui.form.Form = class FrappeForm {
 	// Remove specific custom button by button Label
 	remove_custom_button(label, group) {
 		this.page.remove_inner_button(label, group);
-
-		// Remove actions from menu
 		delete this.custom_buttons[label];
-		let menu_item_label = group ? `${group} > ${label}` : label;
-		let $btn = this.page.is_in_group_button_dropdown(
-			this.page.menu,
-			"li > a.grey-link > span",
-			menu_item_label
-		);
-
-		if ($btn) {
-			let $linkBody = $btn.parent().parent();
-			if ($linkBody) {
-				// If last button, remove divider too
-				let $divider = $linkBody.next(".dropdown-divider");
-				if ($divider) $divider.remove();
-				$linkBody.remove();
-			}
-		}
 	}
 
 	scroll_to_element() {
@@ -1808,7 +1858,7 @@ frappe.ui.form.Form = class FrappeForm {
 			const id = decodeURIComponent(window.location.hash.substring(1));
 			const element = id && document.getElementById(id);
 			if (element) {
-				frappe.utils.scroll_to(element, true, 200, null, null, true);
+				frappe.utils.scroll_to(element, true, 200, $(".main-section"), null, true);
 			} else if (id) {
 				this.scroll_to_field(id) && history.replaceState(null, null, " ");
 			}
@@ -2306,6 +2356,10 @@ frappe.ui.form.Form = class FrappeForm {
 				if (df.fieldname === fieldname && isLinkToParent) {
 					new_doc[df.fieldname] = me.doc.name;
 				}
+				if (df.fieldname === fieldname && df.fieldtype === "Dynamic Link") {
+					new_doc[df.options] = me.doctype;
+					new_doc[df.fieldname] = me.doc.name;
+				}
 				if (df.fieldtype === "Table" && df.options && df.reqd) {
 					me.set_link_field(df.options, new_doc[df.fieldname][0]);
 				}
@@ -2386,7 +2440,8 @@ frappe.ui.form.Form = class FrappeForm {
 		let doctype = this.doctype;
 		let docname = this.docname;
 
-		if (this.doc && !this.is_new()) {
+		const opened_doc = frappe.get_doc(doctype, docname);
+		if (opened_doc && !opened_doc.__islocal) {
 			frappe.realtime.doc_subscribe(doctype, docname);
 		}
 		frappe.realtime.off("docinfo_update");

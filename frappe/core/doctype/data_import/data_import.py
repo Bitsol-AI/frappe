@@ -10,8 +10,10 @@ from rq.timeouts import JobTimeoutException
 
 import frappe
 from frappe import _
-from frappe.core.doctype.data_import.exporter import Exporter
+from frappe.client import get_count
+from frappe.core.doctype.data_import.exporter import Exporter, get_export_filters
 from frappe.core.doctype.data_import.importer import UPSERT, Importer
+from frappe.core.doctype.file.utils import find_file_by_url
 from frappe.model import CORE_DOCTYPES
 from frappe.model.document import Document
 from frappe.model.utils.user_settings import get_user_settings
@@ -239,6 +241,12 @@ class DataImport(Document):
 		return self.get_importer().export_import_log()
 
 	def get_importer(self):
+		# the importer reads google_sheets_url first, and also looks it up as a File url
+		if self.google_sheets_url:
+			validate_google_sheets_url(self.google_sheets_url)
+		elif self.import_file and not find_file_by_url(self.import_file):
+			frappe.throw(_("You are not permitted to access this file."), frappe.PermissionError)
+
 		return Importer(self.reference_doctype, data_import=self, use_sniffer=self.use_csv_sniffer)
 
 	def on_trash(self):
@@ -392,6 +400,14 @@ def download_template(
 		order_by=order_by,
 	)
 	e.build_response()
+
+
+@frappe.whitelist()
+def get_export_count(
+	doctype: str,
+	filters: str | dict[str, Any] | list[list[Any]] | None = None,
+) -> int:
+	return get_count(doctype, get_export_filters(doctype, filters))
 
 
 @frappe.whitelist()
