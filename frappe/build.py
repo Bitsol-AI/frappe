@@ -287,7 +287,12 @@ def check_node_executable():
 
 
 def get_node_env():
-	return {"NODE_OPTIONS": f"--max_old_space_size={get_safe_max_old_space_size()}"}
+	node_options = os.environ.get("NODE_OPTIONS", "")
+	# keep a limit set by the user, as servers with swap can use more than the default
+	if not re.search(r"--max[-_]old[-_]space[-_]size", node_options):
+		node_options = f"{node_options} --max_old_space_size={get_safe_max_old_space_size()}".strip()
+
+	return {"NODE_OPTIONS": node_options}
 
 
 def get_safe_max_old_space_size():
