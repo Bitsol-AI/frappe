@@ -115,17 +115,27 @@ class TestUser(FrappeTestCase):
 		row_name = frappe.db.get_value(
 			"User Social Login", {"parent": user.name, "provider": "frappe"}, "name"
 		)
-		child = frappe.get_doc("User Social Login", row_name)
-		child.userid = "Administrator"
-		self.assertRaises(frappe.ValidationError, child.save)
-		self.assertEqual(frappe.db.get_value("User Social Login", row_name, "userid"), original_userid)
+		# `social_logins` is permlevel 1 here, so the owner is stopped by permissions and
+		# Administrator, who has that level, by the controller
+		for session_user, error in (
+			(user.name, frappe.PermissionError),
+			("Administrator", frappe.ValidationError),
+		):
+			with self.subTest(session_user=session_user):
+				frappe.set_user(session_user)
+				child = frappe.get_doc("User Social Login", row_name)
+				child.userid = "Administrator"
+				self.assertRaises(error, child.save)
+				self.assertEqual(
+					frappe.db.get_value("User Social Login", row_name, "userid"), original_userid
+				)
 
-		# nor by relabeling the frappe row as another provider to smuggle a userid back in
-		child = frappe.get_doc("User Social Login", row_name)
-		child.provider = "custom"
-		child.userid = "Administrator"
-		self.assertRaises(frappe.ValidationError, child.save)
-		self.assertEqual(frappe.db.get_value("User Social Login", row_name, "provider"), "frappe")
+				# nor by relabeling the frappe row as another provider to smuggle a userid back in
+				child = frappe.get_doc("User Social Login", row_name)
+				child.provider = "custom"
+				child.userid = "Administrator"
+				self.assertRaises(error, child.save)
+				self.assertEqual(frappe.db.get_value("User Social Login", row_name, "provider"), "frappe")
 
 	def insert_user_as_manager(self, first_name, username=None):
 		if frappe.session.user == "Administrator":
